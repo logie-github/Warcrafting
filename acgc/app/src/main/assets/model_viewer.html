@@ -1,0 +1,64 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;height:100%;background:#15161a;overflow:hidden;font:13px/1.3 serif;color:#f6e7b4}canvas{width:100%;height:100%;display:block;touch-action:none}
+#hud{position:absolute;left:10px;top:8px;text-shadow:0 1px 2px #000;pointer-events:none}#hud b{color:#ffd35a;font-size:15px}</style></head>
+<body><canvas id="c"></canvas><div id="hud"><b id="stage">Waiting for the generator…</b><div id="info"></div></div>
+<script>
+const cv=document.getElementById('c'),gl=cv.getContext('webgl',{antialias:true});
+const ext=gl.getExtension('OES_element_index_uint');
+function sh(t,s){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);return o;}
+function prog(v,f){const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,v));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,f));gl.linkProgram(p);return p;}
+const pm=prog('attribute vec3 aP;attribute vec3 aN;attribute vec3 aC;uniform mat4 uM;uniform vec3 uView;varying vec3 vN;varying vec3 vC;void main(){vN=mat3(uM)*aN;vC=aC;gl_Position=uM*vec4(aP,1.0);gl_PointSize=3.0;}',
+ 'precision mediump float;varying vec3 vN;varying vec3 vC;uniform float uLit;void main(){vec3 n=normalize(vN);float l=abs(dot(n,normalize(vec3(.35,.6,.72))))*.55+.5;vec3 c=mix(vC,vC*l,uLit);gl_FragColor=vec4(pow(c,vec3(1.0/2.2)),1.0);}');
+const L={p:gl.getAttribLocation(pm,'aP'),n:gl.getAttribLocation(pm,'aN'),c:gl.getAttribLocation(pm,'aC'),m:gl.getUniformLocation(pm,'uM'),lit:gl.getUniformLocation(pm,'uLit')};
+let mesh=null,yaw=0.6,pitch=0.15,dist=1,auto=true,pend={},kind='mesh',label='';
+function dec(b64){const s=atob(b64),a=new Uint8Array(s.length);for(let i=0;i<s.length;i++)a[i]=s.charCodeAt(i);return a;}
+window.MV={
+  begin(k,l){kind=k;label=l;pend={};},
+  chunk(name,i,n,b64){const e=pend[name]||(pend[name]={n:n,parts:[]});e.parts[i]=b64;},
+  end(){
+    const get=name=>{const e=pend[name];if(!e)return null;const bufs=e.parts.map(dec);let len=0;for(const b of bufs)len+=b.length;const out=new Uint8Array(len);let o=0;for(const b of bufs){out.set(b,o);o+=b.length;}return out.buffer;};
+    const pb=get('p'),tb=get('t'),cb=get('c');if(!pb)return;
+    const P=new Float32Array(pb),T=tb?new Uint32Array(tb):null,C=cb?new Float32Array(cb):null,nv=P.length/3;
+    let mn=[1e9,1e9,1e9],mx=[-1e9,-1e9,-1e9];for(let i=0;i<P.length;i+=3)for(let k=0;k<3;k++){mn[k]=Math.min(mn[k],P[i+k]);mx[k]=Math.max(mx[k],P[i+k]);}
+    const N=new Float32Array(P.length);
+    if(T){for(let i=0;i<T.length;i+=3){const a=T[i]*3,b=T[i+1]*3,c=T[i+2]*3;const ux=P[b]-P[a],uy=P[b+1]-P[a+1],uz=P[b+2]-P[a+2],vx=P[c]-P[a],vy=P[c+1]-P[a+1],vz=P[c+2]-P[a+2];const nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;for(const q of [a,b,c]){N[q]+=nx;N[q+1]+=ny;N[q+2]+=nz;}}
+      for(let i=0;i<N.length;i+=3){const l=Math.hypot(N[i],N[i+1],N[i+2])||1;N[i]/=l;N[i+1]/=l;N[i+2]/=l;}}
+    const col=new Float32Array(nv*3);
+    for(let i=0;i<nv;i++){if(C){col[i*3]=C[i*3];col[i*3+1]=C[i*3+1];col[i*3+2]=C[i*3+2];}else if(!T){const h=(P[i*3+1]-mn[1])/Math.max(1e-6,mx[1]-mn[1]);col[i*3]=.05+.35*h;col[i*3+1]=.25+.2*(1-h);col[i*3+2]=.55-.3*h;}else{col[i*3]=col[i*3+1]=col[i*3+2]=.52;}}
+    if(mesh){for(const b of [mesh.pb,mesh.nb,mesh.cb,mesh.ib])if(b)gl.deleteBuffer(b);}
+    const mk=(arr,t)=>{const b=gl.createBuffer();gl.bindBuffer(t,b);gl.bufferData(t,arr,gl.STATIC_DRAW);return b;};
+    mesh={pb:mk(P,gl.ARRAY_BUFFER),nb:mk(N,gl.ARRAY_BUFFER),cb:mk(col,gl.ARRAY_BUFFER),ib:T?mk(T,gl.ELEMENT_ARRAY_BUFFER):null,count:T?T.length:nv,mn:mn,mx:mx,tri:!!T};
+    document.getElementById('stage').textContent=label;
+    document.getElementById('info').textContent=T?(nv.toLocaleString()+' vertices, '+(T.length/3).toLocaleString()+' triangles'):(nv.toLocaleString()+' points carved so far');
+    pend={};
+  }
+};
+function draw(){
+  requestAnimationFrame(draw);
+  const w=cv.clientWidth,h=cv.clientHeight,dpr=Math.min(2,devicePixelRatio||1);
+  if(cv.width!==Math.round(w*dpr)||cv.height!==Math.round(h*dpr)){cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr);}
+  gl.viewport(0,0,cv.width,cv.height);gl.clearColor(.08,.09,.12,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);
+  if(!mesh)return;
+  if(auto)yaw+=0.012;
+  gl.useProgram(pm);
+  const cy=(mesh.mn[1]+mesh.mx[1])/2,hh=Math.max(.5,(mesh.mx[1]-mesh.mn[1])),a=w/h;
+  const s=1.7/hh*dist,cs=Math.cos(yaw),sn=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+  // rotate about Y (yaw) then X (pitch), orthographic fit
+  const m=new Float32Array([cs*s/a,-sn*sp*s,sn*cp*.3,0, 0,cp*s,sp*.3,0, sn*s/a,cs*sp*s,-cs*cp*.3,0, 0,-cy*s*cp,0,1]);
+  gl.uniformMatrix4fv(L.m,false,m);gl.uniform1f(L.lit,mesh.tri?1.0:0.0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,mesh.pb);gl.enableVertexAttribArray(L.p);gl.vertexAttribPointer(L.p,3,gl.FLOAT,false,0,0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,mesh.nb);gl.enableVertexAttribArray(L.n);gl.vertexAttribPointer(L.n,3,gl.FLOAT,false,0,0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,mesh.cb);gl.enableVertexAttribArray(L.c);gl.vertexAttribPointer(L.c,3,gl.FLOAT,false,0,0);
+  if(mesh.tri){gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.ib);gl.drawElements(gl.TRIANGLES,mesh.count,gl.UNSIGNED_INT,0);}
+  else gl.drawArrays(gl.POINTS,0,mesh.count);
+}
+requestAnimationFrame(draw);
+let dx=null,dy=null,pinch=0;const pts=new Map();
+cv.addEventListener('pointerdown',e=>{pts.set(e.pointerId,[e.clientX,e.clientY]);cv.setPointerCapture(e.pointerId);dx=e.clientX;dy=e.clientY;auto=false;if(pts.size===2){const [p,q]=[...pts.values()];pinch=Math.hypot(p[0]-q[0],p[1]-q[1]);}});
+cv.addEventListener('pointermove',e=>{if(!pts.has(e.pointerId))return;pts.set(e.pointerId,[e.clientX,e.clientY]);
+  if(pts.size===2){const [p,q]=[...pts.values()],d=Math.hypot(p[0]-q[0],p[1]-q[1]);dist=Math.max(.4,Math.min(4,dist*d/pinch));pinch=d;return;}
+  yaw-=(e.clientX-dx)*0.012;pitch=Math.max(-1.2,Math.min(1.2,pitch+(e.clientY-dy)*0.008));dx=e.clientX;dy=e.clientY;});
+const up=e=>{pts.delete(e.pointerId);if(!pts.size)setTimeout(()=>auto=true,3000);};cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+cv.addEventListener('wheel',e=>{e.preventDefault();dist=Math.max(.4,Math.min(4,dist*(e.deltaY>0?.92:1.08)));},{passive:false});
+</script></body></html>

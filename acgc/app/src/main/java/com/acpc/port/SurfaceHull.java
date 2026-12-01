@@ -12,13 +12,20 @@ import java.util.Arrays;
 public final class SurfaceHull {
     private SurfaceHull() {}
 
-    public interface Progress { /** @return false to cancel */ boolean update(String stage, float fraction); }
+    public interface Progress {
+        /** @return false to cancel */
+        boolean update(String stage, float fraction);
+        /** Live preview: model-space positions (indexed mesh when triangles != null, otherwise a point cloud), optional RGB colours. */
+        default void mesh(String stage, float[] positions, int[] triangles, float[] colors) { }
+    }
 
     public static final class CancelledException extends RuntimeException { CancelledException() { super("Cancelled"); } }
 
     public static final class Result {
         public final float[] positions, normals, uv, colors;   // colors: RGBA per vertex (linear), white where the atlas is used
         public final int[] triangles;
+        /** shared-vertex version for previews: positions, triangle indices and one linear RGB colour per vertex */
+        public float[] previewPositions, previewColors; public int[] previewTriangles;
         Result(float[] p, float[] n, float[] uv, float[] c, int[] t) { positions = p; normals = n; this.uv = uv; colors = c; triangles = t; }
     }
 
@@ -172,6 +179,8 @@ public final class SurfaceHull {
         for (int i = 0; i < 4; i++) { cover[i] = new Cover(views[i]); step(progress, "Preparing silhouettes", .05f * (i + 1) / 4f); }
         Rounding round = roundness > 0 ? new Rounding(cover, n, 2.6f) : null;
         Field field = new Field(cover, n, round, roundness);
+        final float scaleX = ((float) views[FRONT].width / views[FRONT].height + (float) views[BACK].width / views[BACK].height) * .5f;
+        final float scaleZ = ((float) views[RIGHT].width / views[RIGHT].height + (float) views[LEFT].width / views[LEFT].height) * .5f;
         // ---- field on the grid corners, sign bits, cell vertices ----
         java.util.BitSet inside = new java.util.BitSet(s * s * s);
         float[] prev = new float[s * s], cur = new float[s * s];
@@ -205,6 +214,7 @@ public final class SurfaceHull {
             }
             float[] t = prev; prev = cur; cur = t;
             if ((k & 7) == 0) step(progress, "Carving the volume", .05f + .35f * k / n);
+            if (progress != null && (k == n / 4 || k == n / 2 || k == (3 * n) / 4)) progress.mesh("Carving the volume", toModel(Arrays.copyOf(pos.a, pos.n), n, scaleX, scaleZ), null, null);
         }
         if (vcount == 0) throw new IllegalArgumentException("The four silhouettes do not overlap; align the images and try again");
         // ---- quads ----
@@ -227,6 +237,7 @@ public final class SurfaceHull {
         float[] p = Arrays.copyOf(pos.a, pos.n);
         int[] t = Arrays.copyOf(tri.a, tri.n);
         if (t.length > 3_000_000) throw new IllegalArgumentException("Surface is too complex for this quality. Use a cleaner background or a lower quality.");
+        if (progress != null) progress.mesh("Building the surface", toModel(Arrays.copyOf(pos.a, pos.n), n, scaleX, scaleZ), t, null);
         // ---- constrained Taubin smoothing ----
         int vc = p.length / 3;
         int[] start = new int[vc + 1]; for (int i = 0; i < t.length; i++) start[t[i] + 1] += 2;
@@ -247,12 +258,11 @@ public final class SurfaceHull {
             float[] sw = p; p = q; q = sw;
             if ((it & 1) == 0) project(field, p, vc);
             if ((it & 3) == 0) step(progress, "Smoothing without losing the outline", .55f + .30f * it / Math.max(1, smoothing * 2));
+            if (progress != null && smoothing > 0 && (it + 1) % Math.max(2, (smoothing * 2) / 4) == 0 && it + 1 < smoothing * 2) progress.mesh("Smoothing without losing the outline", toModel(p.clone(), n, scaleX, scaleZ), t, null);
         }
         project(field, p, vc);
         // ---- model coordinates, normals, per-triangle texture projection ----
         step(progress, "Projecting the photos", .88f);
-        float scaleX = ((float) views[FRONT].width / views[FRONT].height + (float) views[BACK].width / views[BACK].height) * .5f;
-        float scaleZ = ((float) views[RIGHT].width / views[RIGHT].height + (float) views[LEFT].width / views[LEFT].height) * .5f;
         float[] mp = new float[p.length];
         for (int v = 0; v < vc; v++) { mp[v * 3] = (p[v * 3] / n - .5f) * scaleX; mp[v * 3 + 1] = 1f - p[v * 3 + 1] / n; mp[v * 3 + 2] = (p[v * 3 + 2] / n - .5f) * scaleZ; }
         // the grid's y axis points down, so make sure the triangles wind counter-clockwise seen from outside
@@ -337,8 +347,14 @@ public final class SurfaceHull {
                 ot[o] = o;
             }
         }
+        Result result = new Result(op, on, ouv, oc, ot);
+        result.previewPositions = mp; result.previewTriangles = t;
+        float[] pc = new float[vc * 3];
+        for (int i = 0; i < vc * 3; i++) pc[i] = vcol[i];
+        result.previewColors = pc;
+        if (progress != null) progress.mesh("Finished", mp, t, pc);
         step(progress, "Done", 1f);
-        return new Result(op, on, ouv, oc, ot);
+        return result;
     }
 
     private static float lin(int v) { float s = v / 255f; return s <= .04045f ? s / 12.92f : (float) Math.pow((s + .055f) / 1.055f, 2.4); }
@@ -388,6 +404,13 @@ public final class SurfaceHull {
             if (depthOf(view, q[0], q[2]) >= near - eps) ok++;
         }
         return ok >= 2;
+    }
+
+    /** grid coordinates (y down) to the model coordinates used everywhere else (y up, aspect-scaled) */
+    private static float[] toModel(float[] g, int n, float scaleX, float scaleZ) {
+        float[] m = new float[g.length];
+        for (int i = 0; i + 2 < g.length; i += 3) { m[i] = (g[i] / n - .5f) * scaleX; m[i + 1] = 1f - g[i + 1] / n; m[i + 2] = (g[i + 2] / n - .5f) * scaleZ; }
+        return m;
     }
 
     private static void quad(CellMap cells, Buf pos, IBuf tri, int n, int[][] c, int sign, int axis) {

@@ -193,15 +193,54 @@ public class ReferenceStudioActivity extends Activity {
     private static final int[] MASK_SIZE={512,768,1024,1536};
     private static final int[] GRID={96,160,224,288};
     private static final int[] SMOOTH={6,14,26,40};
+    private Button cancelButton;
+    private android.webkit.WebView viewer;
+    private boolean viewerReady;
+    private final java.util.ArrayDeque<Runnable> viewerQueue=new java.util.ArrayDeque<>();
+    private void makeViewer() {
+        viewerReady=false; viewerQueue.clear();
+        viewer=new android.webkit.WebView(this);
+        viewer.setBackgroundColor(Color.rgb(21,22,26));
+        android.webkit.WebSettings ws=viewer.getSettings(); ws.setJavaScriptEnabled(true); ws.setAllowFileAccess(true);
+        viewer.setWebViewClient(new android.webkit.WebViewClient(){ @Override public void onPageFinished(android.webkit.WebView v,String u){ viewerReady=true; while(!viewerQueue.isEmpty()) viewerQueue.poll().run(); } });
+        viewer.loadUrl("file:///android_asset/model_viewer.html");
+    }
+    private void js(final String code) {
+        Runnable r=() -> viewer.evaluateJavascript(code,null);
+        if(viewerReady) r.run(); else viewerQueue.add(r);
+    }
+    private static byte[] bytesOf(float[] a) { java.nio.ByteBuffer b=java.nio.ByteBuffer.allocate(a.length*4).order(java.nio.ByteOrder.LITTLE_ENDIAN); b.asFloatBuffer().put(a); return b.array(); }
+    private static byte[] bytesOf(int[] a) { java.nio.ByteBuffer b=java.nio.ByteBuffer.allocate(a.length*4).order(java.nio.ByteOrder.LITTLE_ENDIAN); b.asIntBuffer().put(a); return b.array(); }
+    private void sendArray(String name, byte[] data) {
+        final int chunk=300000; int n=Math.max(1,(data.length+chunk-1)/chunk);
+        for(int i=0;i<n;i++) {
+            int from=i*chunk, to=Math.min(data.length,from+chunk);
+            String b64=android.util.Base64.encodeToString(data,from,to-from,android.util.Base64.NO_WRAP);
+            js("MV.chunk('"+name+"',"+i+","+n+",'"+b64+"')");
+        }
+    }
+    /** Sends a snapshot of the generator's work to the live viewer (called on the worker thread). */
+    private void preview(final String stage, float[] positions, int[] triangles, float[] colors) {
+        if(positions==null || positions.length==0) return;
+        final float[] p=positions.clone(); final int[] t=triangles==null?null:triangles.clone(); final float[] c=colors==null?null:colors.clone();
+        runOnUiThread(() -> {
+            if(viewer==null) return;
+            js("MV.begin('"+(t==null?"points":"mesh")+"','"+stage.replace("'","")+"')");
+            sendArray("p",bytesOf(p)); if(t!=null) sendArray("t",bytesOf(t)); if(c!=null) sendArray("c",bytesOf(c));
+            js("MV.end()");
+        });
+    }
     private void showProgress() {
         layout.removeAllViews();
         layout.addView(text("Generating your character", 24));
+        makeViewer();
+        layout.addView(viewer,new LinearLayout.LayoutParams(-1,(int)(340*getResources().getDisplayMetrics().density)));
         status=text("Starting…",16); layout.addView(status);
         progressBar=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal); progressBar.setMax(1000);
         layout.addView(progressBar,new LinearLayout.LayoutParams(-1,-2));
         progressText=text("",14); layout.addView(progressText);
         layout.addView(text("Higher qualities spend longer on a finer grid, then smooth the surface while keeping all four outlines. Keep this screen open.",14));
-        Button cancel=new Button(this); cancel.setText("Cancel");
+        Button cancel=new Button(this); cancel.setText("Cancel"); cancelButton=cancel;
         cancel.setOnClickListener(v -> {cancelled=true; status.setText("Cancelling…");});
         layout.addView(cancel);
     }
@@ -230,9 +269,9 @@ public class ReferenceStudioActivity extends Activity {
                 }
                 masks=ReferenceAlignment.align(masks,MASK_SIZE[quality]);
                 final String[] lastStage={""};
-                SurfaceHull.Result mesh=SurfaceHull.build(masks,GRID[quality],SMOOTH[quality],(stage,f) -> {
-                    if(cancelled) return false;
-                    post(stage,.02f+.9f*f); return true;
+                SurfaceHull.Result mesh=SurfaceHull.build(masks,GRID[quality],SMOOTH[quality],.16f,new SurfaceHull.Progress() {
+                    @Override public boolean update(String stage,float f) { if(cancelled) return false; post(stage,.02f+.9f*f); return true; }
+                    @Override public void mesh(String stage,float[] positions,int[] triangles,float[] colors) { preview(stage,positions,triangles,colors); }
                 });
                 post("Painting the texture",.94f);
                 Bitmap atlas=Bitmap.createBitmap(2048,2048,Bitmap.Config.ARGB_8888);
@@ -258,8 +297,14 @@ public class ReferenceStudioActivity extends Activity {
             final boolean ok=success; final String message=error; final long secs=(System.currentTimeMillis()-startedAt)/1000;
             runOnUiThread(() -> {
                 busy=false; getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                showHome();
-                status.setText(ok ? String.format("Finished in %d:%02d. Rigged character saved; inspect the shape before using it.",secs/60,secs%60) : ("Cancelled.".equals(message)?"Cancelled.":"Generation failed: "+message));
+                if(ok) {
+                    status.setText(String.format("Finished in %d:%02d. Rigged character saved. Drag to turn the model, pinch to zoom.",secs/60,secs%60));
+                    progressBar.setProgress(1000);
+                    if(cancelButton!=null) { cancelButton.setText("Back to the studio"); cancelButton.setOnClickListener(v -> { viewer=null; showHome(); }); }
+                } else {
+                    viewer=null; showHome();
+                    status.setText("Cancelled.".equals(message)?"Cancelled.":"Generation failed: "+message);
+                }
             });
         }).start();
     }
