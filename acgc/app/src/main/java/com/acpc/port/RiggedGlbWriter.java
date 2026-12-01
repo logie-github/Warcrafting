@@ -42,6 +42,10 @@ public final class RiggedGlbWriter {
         if(uv==null || png==null || png.length<8 || normals==null) throw new IllegalArgumentException("UV coordinates, PNG texture and normals are required");
         writeMesh(out,positions,triangles,null,uv,png,normals);
     }
+    public static void writeTexturedColored(OutputStream out, float[] positions, int[] triangles, float[] uv, byte[] png, float[] normals, float[] colors) throws IOException {
+        if(uv==null || png==null || png.length<8 || normals==null || colors==null) throw new IllegalArgumentException("UV coordinates, PNG texture, normals and colors are required");
+        writeMesh(out,positions,triangles,colors,uv,png,normals);
+    }
     private static void writeMesh(OutputStream out, float[] positions, int[] triangles, float[] colors, float[] uv, byte[] png, float[] suppliedNormals) throws IOException {
         if(out==null || positions==null || positions.length<9 || positions.length%3!=0 || triangles==null || triangles.length<3 || triangles.length%3!=0)
             throw new IllegalArgumentException("A triangular mesh is required");
@@ -79,7 +83,7 @@ public final class RiggedGlbWriter {
             json.append('}'); if(j+1<HumanoidRig.NAMES.length)json.append(',');
         }
         json.append("],\"skins\":[{\"inverseBindMatrices\":5,\"skeleton\":1,\"joints\":[");
-        for(int j=0;j<HumanoidRig.NAMES.length;j++){if(j>0)json.append(',');json.append(j+1);} json.append("]}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"JOINTS_0\":2,\"WEIGHTS_0\":3"); if(colors!=null)json.append(",\"COLOR_0\":6"); if(uv!=null)json.append(",\"TEXCOORD_0\":6"); json.append("},\"indices\":4"); if(png!=null)json.append(",\"material\":0"); json.append("}]}],");
+        for(int j=0;j<HumanoidRig.NAMES.length;j++){if(j>0)json.append(',');json.append(j+1);} json.append("]}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"JOINTS_0\":2,\"WEIGHTS_0\":3"); if(colors!=null)json.append(",\"COLOR_0\":6"); if(uv!=null)json.append(",\"TEXCOORD_0\":").append(colors!=null?7:6); json.append("},\"indices\":4"); if(png!=null)json.append(",\"material\":0"); json.append("}]}],");
         if(png!=null)json.append("\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0,\"roughnessFactor\":1}}],\"textures\":[{\"source\":0}],\"images\":[{\"bufferView\":").append(viewIndex[8]).append(",\"mimeType\":\"image/png\"}],");
         json.append("\"buffers\":[{\"byteLength\":").append(bin.size()).append("}],\"bufferViews\":[");
         for(int i=0;i<chunks.length;i++){if(chunks[i]==null)continue;if(i>0)json.append(',');json.append("{\"buffer\":0,\"byteOffset\":").append(offsets[i]).append(",\"byteLength\":").append(chunks[i].length); if(i<5 || i==6 || i==7)json.append(",\"target\":").append(i==4?34963:34962);json.append('}');} json.append("],\"accessors\":[");

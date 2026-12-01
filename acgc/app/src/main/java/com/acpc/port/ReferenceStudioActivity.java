@@ -243,12 +243,13 @@ public class ReferenceStudioActivity extends Activity {
                     canvas.drawBitmap(panel,null,new Rect((i%2)*1024,(i/2)*1024,(i%2+1)*1024,(i/2+1)*1024),paint);
                     panel.recycle();
                 }
+                Paint white=new Paint(); white.setColor(Color.WHITE); canvas.drawRect(2044,2044,2048,2048,white);   // texel used by parts no photo sees
                 java.io.ByteArrayOutputStream texture=new java.io.ByteArrayOutputStream();
                 try {if(!atlas.compress(Bitmap.CompressFormat.PNG,100,texture))throw new java.io.IOException("Cannot encode the texture");} finally {atlas.recycle();}
                 post("Rigging and saving",.97f);
                 try(java.io.OutputStream out=getContentResolver().openOutputStream(uri,"wt")) {
                     if(out==null) throw new java.io.IOException("Cannot open output document");
-                    RiggedGlbWriter.writeTextured(out,mesh.positions,mesh.triangles,mesh.uv,texture.toByteArray(),mesh.normals);
+                    RiggedGlbWriter.writeTexturedColored(out,mesh.positions,mesh.triangles,mesh.uv,texture.toByteArray(),mesh.normals,mesh.colors);
                 }
                 success=true;
             } catch(SurfaceHull.CancelledException e) { error="Cancelled."; }

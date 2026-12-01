@@ -17,12 +17,14 @@ public final class SurfaceHull {
     public static final class CancelledException extends RuntimeException { CancelledException() { super("Cancelled"); } }
 
     public static final class Result {
-        public final float[] positions, normals, uv;
+        public final float[] positions, normals, uv, colors;   // colors: RGBA per vertex (linear), white where the atlas is used
         public final int[] triangles;
-        Result(float[] p, float[] n, float[] uv, int[] t) { positions = p; normals = n; this.uv = uv; triangles = t; }
+        Result(float[] p, float[] n, float[] uv, float[] c, int[] t) { positions = p; normals = n; this.uv = uv; colors = c; triangles = t; }
     }
 
     private static final int FRONT = 0, RIGHT = 1, BACK = 2, LEFT = 3;
+    /** UV of the white 4x4 block the caller paints at the bottom right of the 2048 atlas */
+    public static final float WHITE_TEXEL = 2046f / 2048f;
 
     /** Soft coverage of a mask: 1 inside, 0 outside, blurred so the 0.5 contour is smooth at sub-pixel accuracy. */
     private static final class Cover {
@@ -190,6 +192,13 @@ public final class SurfaceHull {
         float scaleZ = ((float) views[RIGHT].width / views[RIGHT].height + (float) views[LEFT].width / views[LEFT].height) * .5f;
         float[] mp = new float[p.length];
         for (int v = 0; v < vc; v++) { mp[v * 3] = (p[v * 3] / n - .5f) * scaleX; mp[v * 3 + 1] = 1f - p[v * 3 + 1] / n; mp[v * 3 + 2] = (p[v * 3 + 2] / n - .5f) * scaleZ; }
+        // the grid's y axis points down, so make sure the triangles wind counter-clockwise seen from outside
+        double volume = 0;
+        for (int i = 0; i < t.length; i += 3) {
+            int a = t[i] * 3, b = t[i + 1] * 3, c = t[i + 2] * 3;
+            volume += mp[a] * (mp[b + 1] * mp[c + 2] - mp[b + 2] * mp[c + 1]) - mp[a + 1] * (mp[b] * mp[c + 2] - mp[b + 2] * mp[c]) + mp[a + 2] * (mp[b] * mp[c + 1] - mp[b + 1] * mp[c]);
+        }
+        if (volume < 0) for (int i = 0; i < t.length; i += 3) { int tmp = t[i + 1]; t[i + 1] = t[i + 2]; t[i + 2] = tmp; }
         float[] vn = new float[mp.length];
         for (int i = 0; i < t.length; i += 3) {
             int a = t[i] * 3, b = t[i + 1] * 3, c = t[i + 2] * 3;
@@ -199,27 +208,123 @@ public final class SurfaceHull {
         }
         for (int i = 0; i < vn.length; i += 3) { float m = (float) Math.sqrt(vn[i] * vn[i] + vn[i + 1] * vn[i + 1] + vn[i + 2] * vn[i + 2]); if (m > 1e-12f) { vn[i] /= m; vn[i + 1] /= m; vn[i + 2] /= m; } else vn[i + 1] = 1; }
         int tc = t.length / 3;
-        float[] op = new float[tc * 9], on = new float[tc * 9], ouv = new float[tc * 6]; int[] ot = new int[tc * 3];
+        // ---- which view really sees each triangle (depth maps), vertex colours for the rest ----
+        step(progress, "Checking what each photo can see", .90f);
+        final int ds = 512;
+        float[][] depth = new float[4][ds * ds];
+        for (float[] d : depth) Arrays.fill(d, -1e9f);
+        for (int v = 0; v < 4; v++) for (int f = 0; f < tc; f++) rasterDepth(mp, t, f, v, scaleX, scaleZ, ds, depth[v]);
+        int[] viewOf = new int[tc]; boolean[] seen = new boolean[tc];
+        float[] oc = new float[tc * 12];
+        final float eps = .02f;
         for (int f = 0; f < tc; f++) {
             int a = t[f * 3] * 3, b = t[f * 3 + 1] * 3, c = t[f * 3 + 2] * 3;
-            float nx = vn[a] + vn[b] + vn[c], nz = vn[a + 2] + vn[b + 2] + vn[c + 2];
-            // outward directions: front +z, back -z, right -x, left +x
-            int view; float az = Math.abs(nz), ax = Math.abs(nx);
-            if (az >= ax) view = nz >= 0 ? FRONT : BACK; else view = nx < 0 ? RIGHT : LEFT;
-            int[] idx = {a, b, c};
+            float nx = vn[a] + vn[b] + vn[c], ny = vn[a + 1] + vn[b + 1] + vn[c + 1], nz = vn[a + 2] + vn[b + 2] + vn[c + 2];
+            float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz); if (len > 1e-9f) { nx /= len; ny /= len; nz /= len; }
+            int best = -1; float bestAlign = .15f;
+            for (int v = 0; v < 4; v++) {
+                float align = v == FRONT ? nz : v == BACK ? -nz : v == RIGHT ? -nx : nx;
+                if (align <= bestAlign) continue;
+                if (!visible(mp, a, b, c, v, scaleX, scaleZ, ds, depth[v], eps)) continue;
+                best = v; bestAlign = align;
+            }
+            if (best >= 0) { viewOf[f] = best; seen[f] = true; }
+            else { float az = Math.abs(nz), ax = Math.abs(nx); viewOf[f] = az >= ax ? (nz >= 0 ? FRONT : BACK) : (nx < 0 ? RIGHT : LEFT); }
+            if ((f & 0xffff) == 0) step(progress, "Checking what each photo can see", .90f + .04f * f / tc);
+        }
+        // colours of vertices touched by seen triangles
+        float[] vcol = new float[vc * 3]; int[] vcnt = new int[vc];
+        for (int f = 0; f < tc; f++) {
+            if (!seen[f]) continue;
             for (int k = 0; k < 3; k++) {
-                int vi = idx[k], o = f * 3 + k;
+                int vi = t[f * 3 + k] * 3, vid = t[f * 3 + k];
+                int col = viewColor(views, viewOf[f], mp[vi], mp[vi + 1], mp[vi + 2], scaleX, scaleZ);
+                vcol[vid * 3] += lin((col >>> 16) & 255); vcol[vid * 3 + 1] += lin((col >>> 8) & 255); vcol[vid * 3 + 2] += lin(col & 255); vcnt[vid]++;
+            }
+        }
+        boolean[] have = new boolean[vc];
+        for (int i = 0; i < vc; i++) if (vcnt[i] > 0) { vcol[i * 3] /= vcnt[i]; vcol[i * 3 + 1] /= vcnt[i]; vcol[i * 3 + 2] /= vcnt[i]; have[i] = true; }
+        for (int pass = 0; pass < 200; pass++) {          // spread colours into the parts no photo sees
+            boolean any = false; boolean[] nh = have.clone(); float[] nc = vcol.clone();
+            for (int v = 0; v < vc; v++) {
+                if (have[v]) continue;
+                float r = 0, g = 0, bl = 0; int n2 = 0;
+                for (int e = start[v]; e < start[v + 1]; e++) { int u = nb[e]; if (have[u]) { r += vcol[u * 3]; g += vcol[u * 3 + 1]; bl += vcol[u * 3 + 2]; n2++; } }
+                if (n2 > 0) { nc[v * 3] = r / n2; nc[v * 3 + 1] = g / n2; nc[v * 3 + 2] = bl / n2; nh[v] = true; any = true; }
+            }
+            have = nh; vcol = nc; if (!any) break;
+        }
+        float[] op = new float[tc * 9], on = new float[tc * 9], ouv = new float[tc * 6]; int[] ot = new int[tc * 3];
+        for (int f = 0; f < tc; f++) {
+            int[] idx = {t[f * 3], t[f * 3 + 1], t[f * 3 + 2]}; int view = viewOf[f];
+            for (int k = 0; k < 3; k++) {
+                int vid = idx[k], vi = vid * 3, o = f * 3 + k;
                 op[o * 3] = mp[vi]; op[o * 3 + 1] = mp[vi + 1]; op[o * 3 + 2] = mp[vi + 2];
                 on[o * 3] = vn[vi]; on[o * 3 + 1] = vn[vi + 1]; on[o * 3 + 2] = vn[vi + 2];
-                float fx = mp[vi] / scaleX + .5f, fz = mp[vi + 2] / scaleZ + .5f, fy = mp[vi + 1];
-                float u = view == FRONT ? fx : view == BACK ? 1 - fx : view == RIGHT ? 1 - fz : fz;
-                u = Math.max(0f, Math.min(1f, u)); float vv = Math.max(0f, Math.min(1f, 1 - fy));
-                ouv[o * 2] = (view % 2 + .001f + .998f * u) * .5f; ouv[o * 2 + 1] = (view / 2 + .001f + .998f * vv) * .5f;
+                if (seen[f]) {
+                    float fx = mp[vi] / scaleX + .5f, fz = mp[vi + 2] / scaleZ + .5f, fy = mp[vi + 1];
+                    float u = view == FRONT ? fx : view == BACK ? 1 - fx : view == RIGHT ? 1 - fz : fz;
+                    u = Math.max(0f, Math.min(1f, u)); float vv = Math.max(0f, Math.min(1f, 1 - fy));
+                    ouv[o * 2] = (view % 2 + .001f + .998f * u) * .5f; ouv[o * 2 + 1] = (view / 2 + .001f + .998f * vv) * .5f;
+                    oc[o * 4] = 1; oc[o * 4 + 1] = 1; oc[o * 4 + 2] = 1; oc[o * 4 + 3] = 1;
+                } else {
+                    ouv[o * 2] = WHITE_TEXEL; ouv[o * 2 + 1] = WHITE_TEXEL;   // white block painted into the atlas corner
+                    oc[o * 4] = vcol[vid * 3]; oc[o * 4 + 1] = vcol[vid * 3 + 1]; oc[o * 4 + 2] = vcol[vid * 3 + 2]; oc[o * 4 + 3] = 1;
+                }
                 ot[o] = o;
             }
         }
         step(progress, "Done", 1f);
-        return new Result(op, on, ouv, ot);
+        return new Result(op, on, ouv, oc, ot);
+    }
+
+    private static float lin(int v) { float s = v / 255f; return s <= .04045f ? s / 12.92f : (float) Math.pow((s + .055f) / 1.055f, 2.4); }
+
+    private static float depthOf(int view, float x, float z) { return view == FRONT ? z : view == BACK ? -z : view == RIGHT ? -x : x; }
+    private static float uOf(int view, float x, float z, float scaleX, float scaleZ) {
+        float fx = x / scaleX + .5f, fz = z / scaleZ + .5f;
+        return view == FRONT ? fx : view == BACK ? 1 - fx : view == RIGHT ? 1 - fz : fz;
+    }
+
+    private static int viewColor(VisualHull.Mask[] views, int view, float x, float y, float z, float scaleX, float scaleZ) {
+        float u = uOf(view, x, z, scaleX, scaleZ);
+        return views[view].color(Math.max(0f, Math.min(.999f, u)), Math.max(0f, Math.min(.999f, 1 - y)));
+    }
+
+    private static void rasterDepth(float[] mp, int[] t, int f, int view, float scaleX, float scaleZ, int size, float[] depth) {
+        float[] xs = new float[3], ys = new float[3], zs = new float[3];
+        for (int k = 0; k < 3; k++) {
+            int vi = t[f * 3 + k] * 3;
+            xs[k] = uOf(view, mp[vi], mp[vi + 2], scaleX, scaleZ) * size; ys[k] = (1 - mp[vi + 1]) * size; zs[k] = depthOf(view, mp[vi], mp[vi + 2]);
+        }
+        int x0 = Math.max(0, (int) Math.floor(Math.min(xs[0], Math.min(xs[1], xs[2])))), x1 = Math.min(size - 1, (int) Math.ceil(Math.max(xs[0], Math.max(xs[1], xs[2]))));
+        int y0 = Math.max(0, (int) Math.floor(Math.min(ys[0], Math.min(ys[1], ys[2])))), y1 = Math.min(size - 1, (int) Math.ceil(Math.max(ys[0], Math.max(ys[1], ys[2]))));
+        float d = (ys[1] - ys[2]) * (xs[0] - xs[2]) + (xs[2] - xs[1]) * (ys[0] - ys[2]);
+        if (Math.abs(d) < 1e-9f) return;
+        for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
+            float px = x + .5f, py = y + .5f;
+            float w0 = ((ys[1] - ys[2]) * (px - xs[2]) + (xs[2] - xs[1]) * (py - ys[2])) / d, w1 = ((ys[2] - ys[0]) * (px - xs[2]) + (xs[0] - xs[2]) * (py - ys[2])) / d, w2 = 1 - w0 - w1;
+            if (w0 < -.02f || w1 < -.02f || w2 < -.02f) continue;
+            float z = w0 * zs[0] + w1 * zs[1] + w2 * zs[2];
+            if (z > depth[y * size + x]) depth[y * size + x] = z;
+        }
+    }
+
+    private static boolean visible(float[] mp, int a, int b, int c, int view, float scaleX, float scaleZ, int size, float[] depth, float eps) {
+        int[] ids = {a, b, c};
+        float cx = 0, cy = 0, cz = 0;
+        for (int vi : ids) { cx += mp[vi] / 3; cy += mp[vi + 1] / 3; cz += mp[vi + 2] / 3; }
+        float[][] pts = {{mp[a], mp[a + 1], mp[a + 2]}, {mp[b], mp[b + 1], mp[b + 2]}, {mp[c], mp[c + 1], mp[c + 2]}, {cx, cy, cz}};
+        int ok = 0;
+        for (float[] q : pts) {
+            int x = (int) (uOf(view, q[0], q[2], scaleX, scaleZ) * size), y = (int) ((1 - q[1]) * size);
+            if (x < 0 || y < 0 || x >= size || y >= size) continue;
+            // a point is seen when nothing nearer to the camera covers its pixel (look at the pixel and its neighbours)
+            float near = depth[y * size + x];
+            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) { int xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < size && yy < size) near = Math.max(near, depth[yy * size + xx] - (dx == 0 && dy == 0 ? 0 : eps * .5f)); }
+            if (depthOf(view, q[0], q[2]) >= near - eps) ok++;
+        }
+        return ok >= 2;
     }
 
     private static void quad(CellMap cells, Buf pos, IBuf tri, int n, int[][] c, int sign, int axis) {
