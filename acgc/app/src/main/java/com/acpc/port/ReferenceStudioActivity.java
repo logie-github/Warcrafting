@@ -29,7 +29,12 @@ public class ReferenceStudioActivity extends Activity {
     private static final int EXPORT = 120;
     private static final String[] VIEW_NAMES = {"Front", "Right", "Back", "Left"};
     private boolean busy;
-    private int selectedResolution=96;
+    private int selectedQuality=1;
+    private volatile boolean cancelled;
+    private android.widget.ProgressBar progressBar;
+    private TextView progressText;
+    private long startedAt;
+    private final android.os.Handler ui=new android.os.Handler(android.os.Looper.getMainLooper());
     private LinearLayout layout;
     private TextView status;
 
@@ -108,16 +113,16 @@ public class ReferenceStudioActivity extends Activity {
         }
         layout.addView(text("Guide detail", 16));
         Spinner quality=new Spinner(this);
-        String[] choices={"Draft (faster)", "Standard", "High (uses more memory)"};
+        String[] choices={"Draft  ~10 s", "Standard  ~40 s", "High  ~2 min", "Ultra  ~5 min, best detail"};
         quality.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,choices));
         quality.setSelection(1);
         layout.addView(quality);
         Button generate=new Button(this);
-        generate.setText("Export rough rigged GLB");
+        generate.setText("Generate rigged GLB");
         generate.setOnClickListener(v -> {
             if (busy) return;
             for(int i=0;i<4;i++) if(!viewFile(i).isFile()) { status.setText("Choose all four views first."); return; }
-            selectedResolution=quality.getSelectedItemPosition()==0?64:quality.getSelectedItemPosition()==2?128:96;
+            selectedQuality=quality.getSelectedItemPosition();
             Intent save=new Intent(Intent.ACTION_CREATE_DOCUMENT);
             save.addCategory(Intent.CATEGORY_OPENABLE);
             save.setType("model/gltf-binary");
@@ -185,43 +190,80 @@ public class ReferenceStudioActivity extends Activity {
             runOnUiThread(() -> {busy=false; showHome(); if(result!=null) status.setText("Import failed: "+result);});
         }).start();
     }
+    private static final int[] MASK_SIZE={512,768,1024,1536};
+    private static final int[] GRID={96,160,224,288};
+    private static final int[] SMOOTH={6,14,26,40};
+    private void showProgress() {
+        layout.removeAllViews();
+        layout.addView(text("Generating your character", 24));
+        status=text("Starting…",16); layout.addView(status);
+        progressBar=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal); progressBar.setMax(1000);
+        layout.addView(progressBar,new LinearLayout.LayoutParams(-1,-2));
+        progressText=text("",14); layout.addView(progressText);
+        layout.addView(text("Higher qualities spend longer on a finer grid, then smooth the surface while keeping all four outlines. Keep this screen open.",14));
+        Button cancel=new Button(this); cancel.setText("Cancel");
+        cancel.setOnClickListener(v -> {cancelled=true; status.setText("Cancelling…");});
+        layout.addView(cancel);
+    }
     private void exportGuide(Uri uri) {
-        busy=true; status.setText("Building a rough guide on this device…");
+        busy=true; cancelled=false; startedAt=System.currentTimeMillis();
+        showProgress();
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        final int quality=selectedQuality;
+        final Runnable tick=new Runnable(){@Override public void run(){ if(!busy||progressText==null)return; long s=(System.currentTimeMillis()-startedAt)/1000; progressText.setText(String.format("Elapsed %d:%02d",s/60,s%60)); ui.postDelayed(this,500);}};
+        ui.post(tick);
         new Thread(() -> {
             String error=null; boolean success=false;
             try {
+                post("Reading the four views",0f);
                 VisualHull.Mask[] masks=new VisualHull.Mask[4];
                 for(int i=0;i<4;i++) {
                     BitmapFactory.Options bounds=new BitmapFactory.Options(); bounds.inJustDecodeBounds=true;
                     BitmapFactory.decodeFile(viewFile(i).getAbsolutePath(),bounds);
                     BitmapFactory.Options options=new BitmapFactory.Options(); options.inSampleSize=1;
-                    while(bounds.outWidth/options.inSampleSize>1024 || bounds.outHeight/options.inSampleSize>1024) options.inSampleSize*=2;
+                    while(bounds.outWidth/options.inSampleSize>2048 || bounds.outHeight/options.inSampleSize>2048) options.inSampleSize*=2;
                     Bitmap bitmap=BitmapFactory.decodeFile(viewFile(i).getAbsolutePath(),options);
                     if(bitmap==null) throw new java.io.IOException("Cannot decode "+VIEW_NAMES[i]+" view");
                     int w=bitmap.getWidth(),h=bitmap.getHeight(); int[] pixels=new int[w*h]; bitmap.getPixels(pixels,0,w,0,0,w,h); bitmap.recycle();
                     masks[i]=new VisualHull.Mask(w,h,ReferenceMask.extract(pixels,w,h,35),pixels);
+                    post("Reading the four views",(i+1)/4f*.02f);
                 }
-                masks=ReferenceAlignment.align(masks,768);
+                masks=ReferenceAlignment.align(masks,MASK_SIZE[quality]);
+                final String[] lastStage={""};
+                SurfaceHull.Result mesh=SurfaceHull.build(masks,GRID[quality],SMOOTH[quality],(stage,f) -> {
+                    if(cancelled) return false;
+                    post(stage,.02f+.9f*f); return true;
+                });
+                post("Painting the texture",.94f);
                 Bitmap atlas=Bitmap.createBitmap(2048,2048,Bitmap.Config.ARGB_8888);
                 Canvas canvas=new Canvas(atlas); Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
                 for(int i=0;i<4;i++) {
-                    Bitmap panel=Bitmap.createBitmap(masks[i].colors,masks[i].width,masks[i].height,Bitmap.Config.ARGB_8888);
+                    VisualHull.Mask m=ReferenceAlignment.bleed(masks[i],Math.max(8,masks[i].width/64));
+                    Bitmap panel=Bitmap.createBitmap(m.colors,m.width,m.height,Bitmap.Config.ARGB_8888);
                     canvas.drawBitmap(panel,null,new Rect((i%2)*1024,(i/2)*1024,(i%2+1)*1024,(i/2+1)*1024),paint);
                     panel.recycle();
                 }
                 java.io.ByteArrayOutputStream texture=new java.io.ByteArrayOutputStream();
                 try {if(!atlas.compress(Bitmap.CompressFormat.PNG,100,texture))throw new java.io.IOException("Cannot encode the texture");} finally {atlas.recycle();}
-                VisualHull.Mesh mesh=VisualHull.build(masks,selectedResolution);
+                post("Rigging and saving",.97f);
                 try(java.io.OutputStream out=getContentResolver().openOutputStream(uri,"wt")) {
                     if(out==null) throw new java.io.IOException("Cannot open output document");
                     RiggedGlbWriter.writeTextured(out,mesh.positions,mesh.triangles,mesh.uv,texture.toByteArray(),mesh.normals);
                 }
                 success=true;
-            } catch(OutOfMemoryError e) { error="Not enough memory. Try Draft quality."; }
+            } catch(SurfaceHull.CancelledException e) { error="Cancelled."; }
+            catch(OutOfMemoryError e) { error="Not enough memory. Try a lower quality."; }
             catch(Exception e) { error=e.getMessage(); }
-            final boolean ok=success; final String message=error;
-            runOnUiThread(() -> {busy=false; status.setText(ok ? "Rough guide exported. Inspect the shape and rig before using it." : "Export failed: "+message);});
+            final boolean ok=success; final String message=error; final long secs=(System.currentTimeMillis()-startedAt)/1000;
+            runOnUiThread(() -> {
+                busy=false; getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                showHome();
+                status.setText(ok ? String.format("Finished in %d:%02d. Rigged character saved; inspect the shape before using it.",secs/60,secs%60) : ("Cancelled.".equals(message)?"Cancelled.":"Generation failed: "+message));
+            });
         }).start();
+    }
+    private void post(final String stage,final float fraction) {
+        runOnUiThread(() -> { if(status!=null&&progressBar!=null){ status.setText(stage+"…"); progressBar.setProgress((int)(fraction*1000)); } });
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);

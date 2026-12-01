@@ -34,4 +34,21 @@ public final class ReferenceAlignment {
         }
         return out;
     }
+
+    /** Spreads the subject's edge colours into the background so texture filtering never pulls in the backdrop. */
+    public static VisualHull.Mask bleed(VisualHull.Mask m, int passes) {
+        if(m.colors==null || passes<=0) return m;
+        int w=m.width,h=m.height; int[] colors=m.colors.clone(); boolean[] have=m.foreground.clone();
+        for(int pass=0;pass<passes;pass++) {
+            boolean[] next=have.clone(); int[] nc=colors.clone(); boolean changed=false;
+            for(int y=0;y<h;y++)for(int x=0;x<w;x++) {
+                int i=y*w+x; if(have[i])continue;
+                int from=-1;
+                if(x>0&&have[i-1])from=i-1; else if(x+1<w&&have[i+1])from=i+1; else if(y>0&&have[i-w])from=i-w; else if(y+1<h&&have[i+w])from=i+w;
+                if(from>=0){nc[i]=colors[from];next[i]=true;changed=true;}
+            }
+            colors=nc;have=next; if(!changed)break;
+        }
+        return new VisualHull.Mask(w,h,m.foreground,colors);
+    }
 }
