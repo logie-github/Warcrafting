@@ -186,14 +186,21 @@ class Model:
                 return s
         return None
 
-    def node_world(self, t):
-        """World matrices (4x4) for every node at sequence time t (ms)."""
+    def node_world(self, t, rng=None):
+        """World matrices (4x4) for every node at sequence time t (ms).  rng = (start, end) of the sequence: a track
+        with no keys inside it contributes its default value (the Warcraft III rule)."""
         mats = {}
         def local(n):
             piv = self.pivots[n.id] if n.id < len(self.pivots) else np.zeros(3)
-            tr = n.tracks.get('trans').sample(t, np.zeros(3)) if 'trans' in n.tracks and n.tracks['trans'].gseq < 0 else np.zeros(3)
-            ro = n.tracks.get('rot').sample(t, np.array([0, 0, 0, 1.0])) if 'rot' in n.tracks and n.tracks['rot'].gseq < 0 else np.array([0, 0, 0, 1.0])
-            sc = n.tracks.get('scale').sample(t, np.ones(3)) if 'scale' in n.tracks and n.tracks['scale'].gseq < 0 else np.ones(3)
+            def use(k):
+                tk = n.tracks.get(k)
+                if tk is None or tk.gseq >= 0: return None
+                if rng is not None and not tk.has_range(rng[0], rng[1]): return None
+                return tk
+            tt, tro, tsc = use('trans'), use('rot'), use('scale')
+            tr = tt.sample(t, np.zeros(3)) if tt else np.zeros(3)
+            ro = tro.sample(t, np.array([0, 0, 0, 1.0])) if tro else np.array([0, 0, 0, 1.0])
+            sc = tsc.sample(t, np.ones(3)) if tsc else np.ones(3)
             M = np.eye(4)
             RS = _quat_to_mat(ro) @ np.diag(sc)
             M[:3, :3] = RS
@@ -210,9 +217,9 @@ class Model:
             world(i)
         return mats
 
-    def pose(self, t):
+    def pose(self, t, rng=None):
         """Skinned vertices per geoset at time t."""
-        W = self.node_world(t)
+        W = self.node_world(t, rng)
         out = []
         for g in self.geosets:
             v = g['v']; res = np.zeros_like(v)
@@ -242,7 +249,7 @@ class Model:
             return None
         _, st, en = s
         times = [st + (en - st) * k / float(frames) for k in range(frames)]
-        return [self.pose(t) for t in times]
+        return [self.pose(t, (st, en)) for t in times]
 
 
 def geoset_visible(model, gi, seq):

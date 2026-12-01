@@ -232,30 +232,65 @@ public class MainActivity extends Activity {
         return c;
     }
 
+    private android.webkit.WebView charWeb;
+    private boolean charWebReady = false;
+
+    private void previewCharacter(int idx, String anim) {
+        if (charWeb == null) return;
+        final String js = "setCharacter(" + idx + ");setAnim('" + anim + "');";
+        if (charWebReady) charWeb.evaluateJavascript(js, null);
+    }
+
     private View characterCard() {
-        android.content.SharedPreferences sp = getSharedPreferences("warcrafting", MODE_PRIVATE);
-        int ch = Math.max(0, Math.min(3, sp.getInt("character", 0)));
-        String town = "horde".equals(sp.getString("town", "alliance")) ? "horde" : "alliance";
-        LinearLayout c = card("⚔", "Character & town");
-        status(c, GREEN, "Player: " + CHARACTERS[ch] + "  ·  Town: " + (town.equals("horde") ? "Horde" : "Alliance"));
-        desc(c, "Pick one of four Warcraft III characters for the player and the Alliance or Horde ground set. Takes effect the next time you press Play.");
-        for (int half = 0; half < 2; half++) {
-            Button[] row = new Button[2];
-            for (int j = 0; j < 2; j++) {
-                final int idx = half * 2 + j;
-                boolean on = idx == ch;
-                row[j] = pill((on ? "✓ " : "") + CHARACTERS[idx], on ? GREEN : GHOST, on ? ON_ACCENT : TEXT, () -> {
-                    sp.edit().putInt("character", idx).apply();
-                    build();
-                });
-            }
-            actions(c, row[0], row[1]);
-        }
-        Button al = pill((town.equals("alliance") ? "✓ " : "") + "Alliance town", town.equals("alliance") ? GREEN : GHOST,
+        final android.content.SharedPreferences sp = getSharedPreferences("warcrafting", MODE_PRIVATE);
+        final String town = "horde".equals(sp.getString("town", "alliance")) ? "horde" : "alliance";
+        final boolean girl = "girl".equals(sp.getString("gender", "boy"));
+        // Alliance boy = Peasant, Alliance girl = Sorceress, Horde boy = Peon, Horde girl = Dark Ranger
+        final int ch = town.equals("horde") ? (girl ? 3 : 1) : (girl ? 2 : 0);
+        sp.edit().putInt("character", ch).apply();
+        LinearLayout c = card("⚔", "Character builder");
+        status(c, GREEN, (town.equals("horde") ? "Horde" : "Alliance") + "  ·  " + (girl ? "Girl" : "Boy") + "  ·  " + CHARACTERS[ch]);
+        desc(c, "Choose your side, then boy or girl. The side picks the town ground and music; the pair picks your Warcraft III character. Turn the model with your finger. Takes effect the next time you press Play.");
+        Button al = pill((town.equals("alliance") ? "✓ " : "") + "Alliance", town.equals("alliance") ? GREEN : GHOST,
                 town.equals("alliance") ? ON_ACCENT : TEXT, () -> { sp.edit().putString("town", "alliance").apply(); build(); });
-        Button ho = pill((town.equals("horde") ? "✓ " : "") + "Horde town", town.equals("horde") ? GREEN : GHOST,
+        Button ho = pill((town.equals("horde") ? "✓ " : "") + "Horde", town.equals("horde") ? GREEN : GHOST,
                 town.equals("horde") ? ON_ACCENT : TEXT, () -> { sp.edit().putString("town", "horde").apply(); build(); });
         actions(c, al, ho);
+        Button boy = pill((!girl ? "✓ " : "") + "Boy · " + CHARACTERS[town.equals("horde") ? 1 : 0], !girl ? GREEN : GHOST,
+                !girl ? ON_ACCENT : TEXT, () -> { sp.edit().putString("gender", "boy").apply(); build(); });
+        Button gl = pill((girl ? "✓ " : "") + "Girl · " + CHARACTERS[town.equals("horde") ? 3 : 2], girl ? GREEN : GHOST,
+                girl ? ON_ACCENT : TEXT, () -> { sp.edit().putString("gender", "girl").apply(); build(); });
+        actions(c, boy, gl);
+        if (charWeb == null) {
+            charWeb = new android.webkit.WebView(this);
+            charWeb.setBackgroundColor(0);
+            android.webkit.WebSettings ws = charWeb.getSettings();
+            ws.setJavaScriptEnabled(true);
+            ws.setAllowFileAccess(true);
+            charWeb.setWebViewClient(new android.webkit.WebViewClient() {
+                @Override public void onPageFinished(android.webkit.WebView v, String url) {
+                    charWebReady = true;
+                    v.evaluateJavascript("setCharacter(" + getSharedPreferences("warcrafting", MODE_PRIVATE).getInt("character", 0) + ");", null);
+                }
+            });
+            charWeb.loadUrl("file:///android_asset/character_preview.html");
+        } else if (charWeb.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) charWeb.getParent()).removeView(charWeb);
+        }
+        GradientDrawable pg = new GradientDrawable();
+        pg.setColor(0x66000000); pg.setCornerRadius(dp(6)); pg.setStroke(dp(2), 0xFF8A6A25);
+        android.widget.FrameLayout holder = new android.widget.FrameLayout(this);
+        holder.setBackground(pg);
+        holder.addView(charWeb, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(-1, dp(250));
+        hp.topMargin = dp(10);
+        c.addView(holder, hp);
+        previewCharacter(ch, "stand");
+        Button st = pill("Stand", GHOST, TEXT, () -> previewCharacter(ch, "stand"));
+        Button wk = pill("Walk", GHOST, TEXT, () -> previewCharacter(ch, "walk"));
+        Button ac = pill("Action", GHOST, TEXT, () -> previewCharacter(ch, "act"));
+        actions(c, st, wk);
+        actions(c, ac);
         return c;
     }
 

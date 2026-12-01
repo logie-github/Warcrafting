@@ -1,0 +1,58 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;height:100%;background:transparent;overflow:hidden}canvas{width:100%;height:100%;display:block;touch-action:none}</style></head>
+<body><canvas id="c"></canvas>
+<script>
+const D=/*DATA*/null;
+const cv=document.getElementById('c'),gl=cv.getContext('webgl',{alpha:true,premultipliedAlpha:false,antialias:true});
+function sh(t,s){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);return o;}
+const p=gl.createProgram();
+gl.attachShader(p,sh(gl.VERTEX_SHADER,'attribute vec3 aP;attribute vec2 aU;attribute vec3 aN;uniform mat4 uM;varying vec2 vU;varying vec3 vN;void main(){vU=aU;vN=mat3(uM)*aN;gl_Position=uM*vec4(aP,1.0);}'));
+gl.attachShader(p,sh(gl.FRAGMENT_SHADER,'precision mediump float;varying vec2 vU;varying vec3 vN;uniform sampler2D uT;void main(){vec4 c=texture2D(uT,vU);if(c.a<0.5)discard;float l=max(dot(normalize(vN),normalize(vec3(.3,.7,.8))),0.0)*.6+.55;gl_FragColor=vec4(c.rgb*l,1.0);}'));
+gl.linkProgram(p);gl.useProgram(p);
+const loc={p:gl.getAttribLocation(p,'aP'),u:gl.getAttribLocation(p,'aU'),n:gl.getAttribLocation(p,'aN'),m:gl.getUniformLocation(p,'uM')};
+const f32=b=>{const s=atob(b),a=new Uint8Array(s.length);for(let i=0;i<s.length;i++)a[i]=s.charCodeAt(i);return new Float32Array(a.buffer);};
+const u16=b=>{const s=atob(b),a=new Uint8Array(s.length);for(let i=0;i<s.length;i++)a[i]=s.charCodeAt(i);return new Uint16Array(a.buffer);};
+const M=D.map(d=>({uv:f32(d.uv),idx:u16(d.idx),n:d.n,seq:Object.fromEntries(Object.entries(d.seqs).map(([k,v])=>[k,v.map(f32)])),img:d.tex,tex:null,ub:null,ib:null,nrm:null}));
+function pot(n){let q=1;while(q<n)q<<=1;return q;}
+let cur=0,anim='stand',yaw=0.6,auto=true,last=0,t0=performance.now();
+function ensure(m){
+  if(m.ub)return;
+  m.ub=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,m.ub);gl.bufferData(gl.ARRAY_BUFFER,m.uv,gl.STATIC_DRAW);
+  m.ib=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,m.idx,gl.STATIC_DRAW);
+  m.pb=gl.createBuffer();m.nb=gl.createBuffer();
+  m.tex=gl.createTexture();const im=new Image();im.onload=()=>{const c=document.createElement('canvas');c.width=pot(im.width);c.height=pot(im.height);c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+    gl.bindTexture(gl.TEXTURE_2D,m.tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,c);gl.generateMipmap(gl.TEXTURE_2D);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.REPEAT);m.ready=true;};im.src=m.img;
+}
+function normals(m,pos){const n=new Float32Array(pos.length),I=m.idx;
+  for(let i=0;i<I.length;i+=3){const a=I[i]*3,b=I[i+1]*3,c=I[i+2]*3;const ux=pos[b]-pos[a],uy=pos[b+1]-pos[a+1],uz=pos[b+2]-pos[a+2],vx=pos[c]-pos[a],vy=pos[c+1]-pos[a+1],vz=pos[c+2]-pos[a+2];
+    const nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;for(const k of [a,b,c]){n[k]+=nx;n[k+1]+=ny;n[k+2]+=nz;}}
+  for(let i=0;i<n.length;i+=3){const l=Math.hypot(n[i],n[i+1],n[i+2])||1;n[i]/=l;n[i+1]/=l;n[i+2]/=l;}return n;}
+function draw(now){
+  requestAnimationFrame(draw);
+  const w=cv.clientWidth,h=cv.clientHeight,dpr=Math.min(2,devicePixelRatio||1);
+  if(cv.width!==Math.round(w*dpr)||cv.height!==Math.round(h*dpr)){cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr);}
+  gl.viewport(0,0,cv.width,cv.height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);
+  const m=M[cur];ensure(m);if(!m.ready)return;
+  if(auto)yaw+=0.012;
+  const frames=m.seq[anim],fi=Math.floor((now-t0)/(anim==='stand'?150:90))%frames.length,pos=frames[fi];
+  gl.bindBuffer(gl.ARRAY_BUFFER,m.pb);gl.bufferData(gl.ARRAY_BUFFER,pos,gl.DYNAMIC_DRAW);gl.enableVertexAttribArray(loc.p);gl.vertexAttribPointer(loc.p,3,gl.FLOAT,false,0,0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.bufferData(gl.ARRAY_BUFFER,normals(m,pos),gl.DYNAMIC_DRAW);gl.enableVertexAttribArray(loc.n);gl.vertexAttribPointer(loc.n,3,gl.FLOAT,false,0,0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,m.ub);gl.enableVertexAttribArray(loc.u);gl.vertexAttribPointer(loc.u,2,gl.FLOAT,false,0,0);
+  gl.bindTexture(gl.TEXTURE_2D,m.tex);
+  // model: origin at feet, height 1 (y up); fit: scale 1.6 and centre vertically; perspective-free (orthographic) so only aspect matters
+  const a=w/h,c=Math.cos(yaw),s=Math.sin(yaw),k=1.7,sx=k/a*0.5*2/ (1.0) ;
+  const S=1.55;
+  const mat=new Float32Array([c*S/a,0,-s*0.3,0, 0,S,0,0, s*S/a,0,c*0.3,0, 0,-0.78*S,0,1]);
+  // column-major: x' = (c*x + s*z)*S/a ; y' = S*(y-0.5) ; z' depth
+  mat[0]=c*S/a;mat[4]=0;mat[8]=s*S/a;mat[12]=0;mat[1]=0;mat[5]=S;mat[9]=0;mat[13]=-0.5*S;mat[2]=-s*0.4;mat[6]=0;mat[10]=c*0.4;mat[14]=0;mat[3]=0;mat[7]=0;mat[11]=0;mat[15]=1;
+  gl.uniformMatrix4fv(loc.m,false,mat);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.idx.length,gl.UNSIGNED_SHORT,0);
+}
+requestAnimationFrame(draw);
+window.setCharacter=i=>{cur=Math.max(0,Math.min(M.length-1,i|0));};
+window.setAnim=a=>{anim=a;t0=performance.now();};
+let dx=null;cv.addEventListener('pointerdown',e=>{dx=e.clientX;auto=false;cv.setPointerCapture(e.pointerId);});
+cv.addEventListener('pointermove',e=>{if(dx!==null){yaw-=(e.clientX-dx)*0.012;dx=e.clientX;}});
+cv.addEventListener('pointerup',()=>{dx=null;setTimeout(()=>auto=true,2500);});
+</script></body></html>
