@@ -47,6 +47,7 @@ public final class RenderDemo {
         System.out.printf("old voxel hull @96: %d triangles, %.1f s%n", old.triangles.length / 3, (System.nanoTime() - t0) / 1e9);
         dump(dir, "old", old.positions, old.uv, old.triangles, al, null);
         int[][] q = {{160, 14}, {288, 40}}; String[] qn = {"standard", "ultra"};
+        for (int k = 0; k < 2; k++) { SurfaceHull.Result r0 = SurfaceHull.build(al, q[k][0], q[k][1], 0f, null); dump(dir, qn[k] + "_boxy", r0.positions, r0.uv, r0.triangles, al, r0.colors); }
         for (int k = 0; k < 2; k++) {
             t0 = System.nanoTime();
             SurfaceHull.Result r = SurfaceHull.build(al, q[k][0], q[k][1], null);

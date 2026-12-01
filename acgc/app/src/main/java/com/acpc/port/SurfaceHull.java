@@ -57,14 +57,71 @@ public final class SurfaceHull {
         }
     }
 
+    /** Row-wise cross-section prior: each horizontal slice of the hull is a set of rectangles (spans from the front/back
+     *  views times spans from the side views).  Replacing each rectangle by a superellipse removes the boxy look while
+     *  keeping every row's width and depth, so all four outlines stay exact. */
+    private static final class Rounding {
+        final int rows; final float[][] cx, cz, rx, rz; final float p;
+        Rounding(Cover[] c, int n, float p) {
+            rows = n + 1; this.p = p; cx = new float[rows][]; cz = new float[rows][]; rx = new float[rows][]; rz = new float[rows][];
+            for (int j = 0; j < rows; j++) {
+                float v = Math.min(.999f, j / (float) n);
+                float[] fx = spans(c[FRONT], v, false), bx = spans(c[BACK], v, true);   // x spans (BACK is mirrored)
+                float[] rzs = spans(c[RIGHT], v, true), lzs = spans(c[LEFT], v, false); // z spans (RIGHT is mirrored)
+                float[] sx = intersect(fx, bx), sz = intersect(rzs, lzs);
+                int cnt = (sx.length / 2) * (sz.length / 2);
+                cx[j] = new float[cnt]; cz[j] = new float[cnt]; rx[j] = new float[cnt]; rz[j] = new float[cnt];
+                int k = 0;
+                for (int a = 0; a < sx.length; a += 2) for (int b = 0; b < sz.length; b += 2) {
+                    cx[j][k] = (sx[a] + sx[a + 1]) * .5f; rx[j][k] = Math.max(1e-4f, (sx[a + 1] - sx[a]) * .5f);
+                    cz[j][k] = (sz[b] + sz[b + 1]) * .5f; rz[j][k] = Math.max(1e-4f, (sz[b + 1] - sz[b]) * .5f); k++;
+                }
+            }
+        }
+        /** foreground spans of a row in the view's u coordinate; mirrored flips them to the model axis */
+        private static float[] spans(Cover c, float v, boolean mirrored) {
+            int y = Math.min(c.h - 1, Math.max(0, (int) (v * c.h)));
+            float[] tmp = new float[64]; int cnt = 0; boolean in = false; float start = 0;
+            for (int x = 0; x <= c.w; x++) {
+                boolean fg = x < c.w && c.a[y * c.w + x] > .5f;
+                if (fg && !in) { in = true; start = x / (float) c.w; }
+                if (!fg && in) { in = false; if (cnt + 2 <= tmp.length && (x / (float) c.w - start) > 1.5f / c.w) { tmp[cnt++] = start; tmp[cnt++] = x / (float) c.w; } }
+            }
+            float[] out = Arrays.copyOf(tmp, cnt);
+            if (mirrored) { float[] m = new float[cnt]; for (int i = 0; i < cnt; i += 2) { m[cnt - 2 - i] = 1 - out[i + 1]; m[cnt - 1 - i] = 1 - out[i]; } out = m; }
+            return out;
+        }
+        private static float[] intersect(float[] a, float[] b) {
+            float[] out = new float[Math.max(2, a.length + b.length)]; int n = 0;
+            for (int i = 0; i < a.length; i += 2) for (int j = 0; j < b.length; j += 2) {
+                float lo = Math.max(a[i], b[j]), hi = Math.min(a[i + 1], b[j + 1]);
+                if (hi > lo && n + 2 <= out.length) { out[n++] = lo; out[n++] = hi; }
+            }
+            return Arrays.copyOf(out, n);
+        }
+        float at(float fx, float fz, int row) {
+            row = Math.max(0, Math.min(rows - 1, row));
+            float best = -1f;
+            for (int k = 0; k < cx[row].length; k++) {
+                float ux = Math.abs(fx - cx[row][k]) / rx[row][k], uz = Math.abs(fz - cz[row][k]) / rz[row][k];
+                float r = 1f - (float) Math.pow(Math.pow(ux, p) + Math.pow(uz, p), 1.0 / p);
+                if (r > best) best = r;
+            }
+            return best;
+        }
+    }
+
     private static final class Field {
-        final Cover[] c; final int n;
-        Field(Cover[] c, int n) { this.c = c; this.n = n; }
+        final Cover[] c; final int n; final Rounding round; final float roundness;
+        Field(Cover[] c, int n, Rounding round, float roundness) { this.c = c; this.n = n; this.round = round; this.roundness = roundness; }
         /** grid coordinates: x, y (down), z in [0, n] */
         float at(float gx, float gy, float gz) {
             float fx = gx / n, fy = 1f - gy / n, fz = gz / n, v = 1f - fy;
             float a = c[FRONT].at(fx, v), b = c[RIGHT].at(1 - fz, v), d = c[BACK].at(1 - fx, v), e = c[LEFT].at(fz, v);
-            return Math.min(Math.min(a, b), Math.min(d, e)) - .5f;
+            float sil = Math.min(Math.min(a, b), Math.min(d, e)) - .5f;
+            if (round == null) return sil;
+            float r = round.at(fx, fz, Math.round(gy)) ;
+            return Math.min(sil, .5f * (r + roundness));
         }
     }
 
@@ -101,6 +158,11 @@ public final class SurfaceHull {
      * @param smoothing Taubin iteration pairs (0..60)
      */
     public static Result build(VisualHull.Mask[] views, int resolution, int smoothing, Progress progress) {
+        return build(views, resolution, smoothing, .16f, progress);
+    }
+
+    /** @param roundness 0 = plain silhouette intersection; about .1-.3 rounds the cross-sections (bigger keeps more of the box) */
+    public static Result build(VisualHull.Mask[] views, int resolution, int smoothing, float roundness, Progress progress) {
         if (views == null || views.length != 4) throw new IllegalArgumentException("Four silhouette slots are required");
         for (VisualHull.Mask m : views) if (m == null) throw new IllegalArgumentException("Front, right, back and left silhouettes are required");
         if (resolution < 32 || resolution > 320) throw new IllegalArgumentException("Resolution must be between 32 and 320");
@@ -108,7 +170,8 @@ public final class SurfaceHull {
         step(progress, "Preparing silhouettes", 0f);
         Cover[] cover = new Cover[4];
         for (int i = 0; i < 4; i++) { cover[i] = new Cover(views[i]); step(progress, "Preparing silhouettes", .05f * (i + 1) / 4f); }
-        Field field = new Field(cover, n);
+        Rounding round = roundness > 0 ? new Rounding(cover, n, 2.6f) : null;
+        Field field = new Field(cover, n, round, roundness);
         // ---- field on the grid corners, sign bits, cell vertices ----
         java.util.BitSet inside = new java.util.BitSet(s * s * s);
         float[] prev = new float[s * s], cur = new float[s * s];
