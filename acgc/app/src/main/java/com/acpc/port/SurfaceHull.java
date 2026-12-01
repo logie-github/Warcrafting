@@ -80,8 +80,11 @@ public final class SurfaceHull {
                 cx[j] = new float[cnt]; cz[j] = new float[cnt]; rx[j] = new float[cnt]; rz[j] = new float[cnt];
                 int k = 0;
                 for (int a = 0; a < sx.length; a += 2) for (int b = 0; b < sz.length; b += 2) {
-                    cx[j][k] = (sx[a] + sx[a + 1]) * .5f; rx[j][k] = Math.max(1e-4f, (sx[a + 1] - sx[a]) * .5f);
-                    cz[j][k] = (sz[b] + sz[b + 1]) * .5f; rz[j][k] = Math.max(1e-4f, (sz[b + 1] - sz[b]) * .5f); k++;
+                    float rxv = Math.max(1e-4f, (sx[a + 1] - sx[a]) * .5f), rzv = Math.max(1e-4f, (sz[b + 1] - sz[b]) * .5f);
+                    // a narrow limb cannot be much deeper than it is wide (the side views only show the torso's depth)
+                    rzv = Math.min(rzv, rxv * 1.2f);
+                    cx[j][k] = (sx[a] + sx[a + 1]) * .5f; rx[j][k] = rxv;
+                    cz[j][k] = (sz[b] + sz[b + 1]) * .5f; rz[j][k] = rzv; k++;
                 }
             }
         }
@@ -111,7 +114,7 @@ public final class SurfaceHull {
             float best = -1f;
             for (int k = 0; k < cx[row].length; k++) {
                 float ux = Math.abs(fx - cx[row][k]) / rx[row][k], uz = Math.abs(fz - cz[row][k]) / rz[row][k];
-                float r = 1f - (float) Math.pow(Math.pow(ux, p) + Math.pow(uz, p), 1.0 / p);
+                float r = 1f - (float) Math.cbrt(ux * ux * ux + uz * uz * uz);
                 if (r > best) best = r;
             }
             return best;
@@ -288,6 +291,21 @@ public final class SurfaceHull {
         for (float[] d : depth) Arrays.fill(d, -1e9f);
         for (int v = 0; v < 4; v++) for (int f = 0; f < tc; f++) rasterDepth(mp, t, f, v, scaleX, scaleZ, ds, depth[v]);
         int[] viewOf = new int[tc]; boolean[] seen = new boolean[tc];
+        // ---- relief from the photos: darker than the surroundings sinks in, lighter stands out (folds, creases, edges) ----
+        step(progress, "Adding relief from shading", .895f);
+        float[][] lum = new float[4][];
+        for (int v = 0; v < 4; v++) lum[v] = relief(views[v]);
+        float[] push = new float[vc]; int[] pcnt = new int[vc];
+        for (int f = 0; f < tc; f++) {
+            if (!seen[f]) continue;
+            for (int k = 0; k < 3; k++) {
+                int vid = t[f * 3 + k], vi = vid * 3;
+                int vv = viewOf[f]; float u = Math.max(0f, Math.min(.999f, uOf(vv, mp[vi], mp[vi + 2], scaleX, scaleZ))), y = Math.max(0f, Math.min(.999f, 1 - mp[vi + 1]));
+                push[vid] += lum[vv][(int) (y * views[vv].height) * views[vv].width + (int) (u * views[vv].width)]; pcnt[vid]++;
+            }
+        }
+        float amp = .0055f;
+        for (int v = 0; v < vc; v++) if (pcnt[v] > 0) { float d = amp * push[v] / pcnt[v]; mp[v * 3] += vn[v * 3] * d; mp[v * 3 + 1] += vn[v * 3 + 1] * d; mp[v * 3 + 2] += vn[v * 3 + 2] * d; }
         float[] oc = new float[tc * 12];
         final float eps = .02f;
         for (int f = 0; f < tc; f++) {
@@ -411,6 +429,38 @@ public final class SurfaceHull {
         float[] m = new float[g.length];
         for (int i = 0; i + 2 < g.length; i += 3) { m[i] = (g[i] / n - .5f) * scaleX; m[i + 1] = 1f - g[i + 1] / n; m[i + 2] = (g[i + 2] / n - .5f) * scaleZ; }
         return m;
+    }
+
+    /** High-pass luminance in [-1, 1]: how much darker or lighter each pixel is than its neighbourhood. */
+    private static float[] relief(VisualHull.Mask m) {
+        int w = m.width, h = m.height; float[] l = new float[w * h];
+        if (m.colors == null) return l;
+        for (int i = 0; i < l.length; i++) { int c = m.colors[i]; l[i] = (.3f * ((c >> 16) & 255) + .59f * ((c >> 8) & 255) + .11f * (c & 255)) / 255f; }
+        float[] a = l.clone(), b = new float[l.length]; int r = Math.max(2, w / 90);
+        for (int pass = 0; pass < 2; pass++) { blur(a, b, w, h, r, true); blur(b, a, w, h, r, false); }
+        float[] out = new float[l.length];
+        for (int i = 0; i < out.length; i++) out[i] = m.foreground[i] ? Math.max(-1f, Math.min(1f, (l[i] - a[i]) * 4f)) : 0f;
+        return out;
+    }
+    private static void blur(float[] src, float[] dst, int w, int h, int r, boolean horizontal) {
+        for (int y = 0; y < h; y++) {
+            float sum = 0; int n = 0;
+            for (int x = 0; x < w + r; x++) {
+                if (horizontal) {
+                    if (x < w) { sum += src[y * w + x]; n++; } if (x - 2 * r - 1 >= 0 && x - 2 * r - 1 < w) { sum -= src[y * w + x - 2 * r - 1]; n--; }
+                    int c = x - r; if (c >= 0 && c < w) dst[y * w + c] = sum / Math.max(1, n);
+                }
+            }
+        }
+        if (!horizontal) {
+            for (int x = 0; x < w; x++) {
+                float sum = 0; int n = 0;
+                for (int y = 0; y < h + r; y++) {
+                    if (y < h) { sum += src[y * w + x]; n++; } if (y - 2 * r - 1 >= 0 && y - 2 * r - 1 < h) { sum -= src[(y - 2 * r - 1) * w + x]; n--; }
+                    int c = y - r; if (c >= 0 && c < h) dst[c * w + x] = sum / Math.max(1, n);
+                }
+            }
+        }
     }
 
     private static void quad(CellMap cells, Buf pos, IBuf tri, int n, int[][] c, int sign, int axis) {
